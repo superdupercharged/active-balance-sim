@@ -116,7 +116,7 @@ right end, so the bundle CG lies left of the belts and θ > 0. The correction is
 - [x] Physics core + tests (energy drift 1.5e-7 J over 10 s undamped, statics match the closed form)
 - [x] Drive + controller + tuning (`npm run tune`; results in docs/controller.md)
 - [x] Visualisation (scene, plot, panel), responsive layout (desktop grid, mobile: scene → controls → plot → panels)
-- [x] Pages deployment via GitHub Actions
+- [x] Pages deployment workflow (build + test + deploy). One-time setup: Settings → Pages → Source = "GitHub Actions"
 
 Key results: worst case (δ = 0.5 m, 20.8°) is levelled within ±0.5° in 6.9 s; δ = 0.25 m in 2.8 s. Fast slider moves are limited by
 the 0.3 m/s drive speed (see docs/controller.md).
