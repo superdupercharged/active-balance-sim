@@ -23,7 +23,7 @@ These are the choices made where the brief was silent. Each is a parameter in `s
 | Assumption | Value | Why |
 |---|---|---|
 | Spreader beam mass | 450 kg (incl. rail, drive, electronics) | HEB-200-class beam, 2 m |
-| Rail length / carriage length / buffers | ±1.0 m / 0.30 m / 0.05 m | Usable CG stroke ±0.85 m |
+| Rail length / carriage length / buffers | ±1.0 m / 0.20 m / 0.05 m | Usable CG stroke ±0.85 m |
 | Counterweight | 2500 kg saddle-type, CG on beam axis | Sizing in physics.md §6 |
 | Drive | rack and pinion, 12 kN peak, 0.3 m/s, 1.0 m/s², 20 ms torque lag | ≈4 kW gear motor class |
 | Rail friction | Coulomb μ = 0.01 plus viscous 400 N·s/m | Hardened wheels on a steel rail |
