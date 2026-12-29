@@ -14,7 +14,8 @@ up to ±0.5 m. It is deployed to GitHub Pages at https://superdupercharged.githu
 - Balancer on/off toggle. When it is on, a real controller moves the counterweight on a ±1 m rail and keeps the bundle level.
 - The counterweight mass is a *constant* derived by proper math (docs/physics.md), not a guess.
 - Realistic inertia and lag of the moving mass. The controller must be tuned to handle it.
-- Real-time plot of tilt against the tolerance band and of the carriage motion.
+- Real-time plot of tilt against the tolerance band, the carriage motion and the drive power.
+- Start on the floor, lift by button at a slow speed, the counterweight compensates quasi-statically during the lift.
 - Specs shown live: carriage position, mass, force, speed and other interesting quantities.
 - Responsive and visually polished web UI.
 - Anything unspecified gets a reasonable assumption, documented in docs/assumptions.md.
@@ -22,8 +23,10 @@ up to ±0.5 m. It is deployed to GitHub Pages at https://superdupercharged.githu
 ## Tech
 - Vite + TypeScript, no runtime dependencies. Canvas 2D for the scene and the plot.
 - `src/sim/` is pure TS (no DOM). It is used by the UI, the tests (vitest) and `scripts/tune.ts`.
-- Physics: 3-DOF Lagrangian model (θ pitch about the hook, φ sling sway, u carriage), RK4, fixed step of 0.5 ms.
-  Controller at 100 Hz, servo inner loops at the physics rate.
+- Physics: multibody lift model. Beam (θ) and carriage (u) on a hook moving up, the bundle as a free rigid body (x, y, ψ),
+  tension-only elastic slings and floor contact with friction. RK4, fixed step of 0.5 ms. Controller at 100 Hz (quasi-static), drive loops at the physics rate.
+- The simulation starts with the bundle on the floor. The owner wants slow lifting and quasi-static balancing (not dynamic) and
+  the drive power shown.
 - Deployment: `.github/workflows/pages.yml` (build + test + deploy-pages) on every push to `main`.
 
 ## Conventions

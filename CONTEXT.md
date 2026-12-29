@@ -33,6 +33,13 @@ along the bundle.
 13. Free choice of tech stack. Pick the best. A **cool, responsive, web-based** visualisation.
 14. Push straight to the default branch (`main`).
 
+**Change request 2 (after the first version):** "A 2.5 t weight is not moved that easily." Make the physics realistic:
+15. The sim **starts with the bundle on the floor**. A button lifts it **slowly**.
+16. While lifting, the bundle tips according to the offset. The counterweight compensates **directly but quasi-statically**, not
+    dynamically (unrealistic at 2.5 t).
+17. Show the **theoretical power** (and force) needed to move the weight with the required acceleration. The slow lift keeps the
+    acceleration small.
+
 ---
 
 ## 2. Physical reasoning (summary, details in docs/physics.md)
@@ -54,11 +61,11 @@ carriage length and buffers):
 
 This is heavy: the hook load grows from 4.45 t to 6.95 t. That is a real engineering finding, so the docs state it openly.
 
-### Why control is hard (the "lag")
-* Pitch (T ≈ 2.7 s) and bundle sway in the slings (T ≈ 2.8 s) are two lightly damped, strongly coupled pendulum modes.
-* Accelerating 2.5 t below the pivot creates a reaction torque that briefly pushes the wrong way.
-* The drive has finite force (12 kN), speed (0.3 m/s) and acceleration, plus motor lag, sensor filtering, discrete control (100 Hz),
-  friction and end stops.
+### Why the lift is the right moment to balance
+* Moving 2.5 t along a beam that is already tilted 20° means pushing it uphill: m_c·g·sinθ ≈ 8.7 kN and about 600 W.
+* If the weight trims while the load comes off the floor, the beam never tilts by more than about a degree. The drive then needs about
+  50 W and < 1 kN, and the floor holds the bundle during the critical tipping phase.
+* The free-hanging load is a lightly damped double pendulum (about 2.7 s). A slow, low-gain integral loop does not excite it.
 
 ---
 
@@ -66,13 +73,14 @@ This is heavy: the hook load grows from 4.45 t to 6.95 t. That is a real enginee
 
 | Decision | Choice | Rationale |
 |---|---|---|
-| Model fidelity | 3-DOF nonlinear Lagrangian (θ, φ, u) | Captures large-angle statics (up to 21°), the coupled modes and the carriage reaction. Rigid-body only. |
-| Integrator | RK4, 0.5 ms fixed step, decoupled from rendering | Stable with stiff end-stop buffers, deterministic, the same in tests and browser |
-| Actuator | Servo cascade: position → velocity → force, limits on every level, first-order force lag | This is how a real drive behaves. The inertia lag emerges from the physics instead of being faked. |
-| Controller | PID on tilt producing the carriage position setpoint, gravity feed-forward in the drive, anti-windup | Integral action is needed because δ is unknown. D damps the pendulum. Gains come from a scripted search (`npm run tune`). |
-| Sensor | IMU-fused tilt + rate with noise and filtering | Realistic measurement, no access to the true state |
-| Slider semantics | Target δ, applied rate-limited (0.25 m/s) | 4 t cannot teleport. Treated as re-slinging the bundle. |
-| Balancer off | Carriage returns to centre and holds | Fail-safe parking. Shows the natural tilt. |
+| Model fidelity | Multibody: beam + carriage on a moving hook (θ, u), free bundle (x, y, ψ), elastic tension-only slings, floor contact with friction | Needed to start on the floor, take the load, tip about one end and lift off realistically |
+| Integrator | RK4, 0.5 ms fixed step, decoupled from rendering | Stable with stiff floor contact, deterministic, the same in tests and browser |
+| Actuator | Slow gear motor + rack: accel-limited speed reference, PI speed loop with gravity/friction feed-forward, 50 ms force lag, 10 kN / 0.05 m/s / 0.05 m/s² | Quasi-static by design (owner's change request). Power and force are computed live. |
+| Controller | Integral action on position (speed = K·tilt), two gains: fast creep only while the hoist is paused and the load is partly on the floor, slow trim otherwise | No dynamic fighting of the pendulum. The floor stabilises the load during creep. |
+| Hoist interlock | Pause at 0.3° of tilt while on the floor (resume at 0.15°), safety pause at 1.0° while hanging | Gives the slow weight time. A realistic crane integration. |
+| Sensors | Beam IMU + load pins in both shackles (noise), sling-stretch correction, "on floor" when the pins read < 98 % of the bundle weight | Realistic measurements, no access to the true state |
+| Slider semantics | Only while the bundle lies on the floor with slack slings | Re-slinging happens on the floor |
+| Balancer off | Carriage parks at the centre | Shows the natural tilt (21° at δ 0.5) |
 | Stack | Vite + TypeScript, zero runtime deps, Canvas 2D | Fast, small, fully static (Pages), testable physics core |
 | Tests | vitest: statics vs. formula, energy conservation, closed-loop tolerance | Guards the physics when parameters change |
 | Deployment | GitHub Actions → `actions/deploy-pages` | Build + test on every push to `main` |
@@ -85,14 +93,15 @@ This is heavy: the hook load grows from 4.45 t to 6.95 t. That is a real enginee
 src/
   sim/                 pure TypeScript, no DOM
     params.ts          every physical/drive/controller parameter (single source of truth)
-    model.ts           kinematics, mass matrix, EOM (derivatives), sling tensions, energy
-    drive.ts           servo drive: position/velocity loops, force lag, limits, friction, buffers
-    controller.ts      tilt PID → carriage setpoint, IMU model, anti-windup, state machine (off/parking/active)
-    simulation.ts      fixed-step loop tying model + drive + controller + disturbances; telemetry
-    sizing.ts          closed-form statics/sizing formulas (used in UI and tests)
+    model.ts           geometry, multibody EOM (beam/carriage + free bundle, slings, floor contact), energy
+    drive.ts           gear-motor drive: speed loop, feed-forwards, force lag, limits, friction, buffers
+    controller.ts      quasi-static tilt → carriage speed law, IMU + load-pin model, floor detection
+    simulation.ts      fixed-step loop: hoist + interlock + controller + drive + model; power/energy bookkeeping; telemetry
+    scenarios.ts       shared lift scenario (tests, tuning)
+    sizing.ts          closed-form statics/sizing, drive power cases, move time, hoist power
   ui/
-    scene.ts           canvas renderer: hall, crane, hook, beam, rail, carriage, slings, bundle, angle arc
-    plot.ts            real-time scrolling plot (tilt with tolerance band, carriage vs. ideal position)
+    scene.ts           canvas renderer: hall, trolley + ropes, moving hook, beam, carriage, slack/taut slings, bundle, floor, clearance
+    plot.ts            real-time plot: tilt with tolerance band, carriage vs. ideal position, drive power
     panel.ts           live telemetry + specs
   main.ts              wiring, controls, animation loop
 scripts/tune.ts        gain search for the controller on the full nonlinear model
@@ -113,13 +122,16 @@ right end, so the bundle CG lies left of the belts and θ > 0. The correction is
 
 ## 6. Status / roadmap
 - [x] Brief captured, assumptions and sizing math documented
-- [x] Physics core + tests (energy drift 1.5e-7 J over 10 s undamped, statics match the closed form)
-- [x] Drive + controller + tuning (`npm run tune`; results in docs/controller.md)
-- [x] Visualisation (scene, plot, panel), responsive layout (desktop grid, mobile: scene → controls → plot → panels)
-- [x] Pages deployment workflow (build + test + deploy). One-time setup: Settings → Pages → Source = "GitHub Actions"
+- [x] v1: hanging-load 3-DOF model with a dynamic PID balancer (superseded)
+- [x] v2 (change request 2): start on the floor, slow lift by button, multibody model with floor contact and elastic slings,
+      quasi-static balancer with hoist interlock, drive force/power/energy live and as a theoretical table
+- [x] Tests: sizing, power cases, energy conservation, rest on the floor, full lifts within tolerance and power limits (`npm test`)
+- [x] Visualisation (scene, three-pane plot, panels), responsive layout
+- [x] Pages deployment (build + test + deploy on every push to `main`)
 
-Key results: worst case (δ = 0.5 m, 20.8°) is levelled within ±0.5° in 6.9 s; δ = 0.25 m in 2.8 s. Fast slider moves are limited by
-the 0.3 m/s drive speed (see docs/controller.md).
+Key results (2 m/min, balancer on): peak tilt after lift-off 0.63–0.81°, settling to < 0.05°. The drive needs about 50 W and < 0.8 kN.
+Correcting a load that already hangs at 21° needs about 635 W and 9 kN, so balancing during the pick-up is the way to go.
 
 Ideas beyond the brief (not implemented): out-of-plane swing, trolley motion with anti-sway, beam flexibility, an alternative
-concept with a *shifting hook point* (moves the pivot instead of a mass, so no extra hook load).
+concept with a *shifting hook point* (moves the pivot instead of a mass, so no extra hook load), automatic δ estimation from the
+load pins before lift-off (feed-forward to u*).

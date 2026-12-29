@@ -27,7 +27,10 @@
     <section class="card scene-card">
       <canvas id="scene" aria-label="Side view of crane, spreader beam, counterweight and bundle"></canvas>
       <div class="scene-hud">
-        <div class="tilt-readout"><span class="lbl">Bundle tilt</span><span id="hudTilt" class="big">0.00°</span></div>
+        <div class="hud-left">
+          <div class="tilt-readout"><span class="lbl">Bundle tilt</span><span id="hudTilt" class="big">0.00°</span></div>
+          <div class="phase" id="hudPhase">On the floor · belts slack</div>
+        </div>
         <div class="legend">
           <span><i class="sw sw-cg"></i>bundle CG</span>
           <span><i class="sw sw-sys"></i>system CG</span>
@@ -39,11 +42,26 @@
     <aside class="side">
       <section class="card controls">
         <h2>Controls</h2>
+        <div class="hoist">
+          <button id="lift" class="btn big-btn up">▲ Lift</button>
+          <button id="stop" class="btn big-btn">■ Stop</button>
+          <button id="lower" class="btn big-btn">▼ Lower</button>
+        </div>
+        <div class="hoist-opts">
+          <label>Hoist speed
+            <select id="hoistSpeed" class="btn" aria-label="Hoist speed">
+              <option value="1">1 m/min</option><option value="2" selected>2 m/min</option><option value="4">4 m/min</option>
+            </select>
+          </label>
+          <span id="hoistInfo" class="hoist-info">auto-stop at 1.0 m</span>
+        </div>
+
         <label class="field" for="delta">
           <span>Sling misalignment δ</span>
           <output id="deltaOut">+0.0 cm</output>
         </label>
         <input id="delta" type="range" min="-50" max="50" step="0.5" value="25" />
+        <p id="deltaLock" class="lock-note" hidden>🔒 Belts carry load: lower the bundle to re-sling.</p>
         <div class="belts-ruler" aria-hidden="true">
           <div class="ruler-bar"><i id="beltL" class="belt"></i><i id="beltR" class="belt"></i><i class="cg"></i></div>
           <div class="ruler-labels"><span>0 m</span><span id="beltLtxt">1.00</span><span>2 m</span><span id="beltRtxt">3.00</span><span>4 m</span></div>
@@ -58,6 +76,7 @@
             <span class="track"><span class="knob"></span></span>
             <span class="switch-lbl">Active balancer <b id="balState">OFF</b></span>
           </label>
+          <label class="check"><input id="interlock" type="checkbox" checked /> Tilt interlock: pause the hoist while the bundle tips during pick-up</label>
         </div>
 
         <div class="btn-row">
@@ -73,11 +92,13 @@
       <section class="card bal">
         <h2>Balancer</h2>
         <dl class="kv" id="kvBalancer"></dl>
+        <h3>Drive force &amp; power</h3>
+        <dl class="kv" id="kvPower"></dl>
         <div class="stroke" aria-hidden="true"><div class="stroke-track"><i class="lim l"></i><i class="lim r"></i><i id="strokeIdeal" class="ideal"></i><i id="strokePos" class="pos"></i></div><div class="stroke-lbl"><span>−1 m</span><span>rail</span><span>+1 m</span></div></div>
       </section>
 
       <section class="card loads">
-        <h2>Loads &amp; motion</h2>
+        <h2>Loads &amp; lift</h2>
         <dl class="kv" id="kvLoads"></dl>
       </section>
     </aside>
@@ -89,21 +110,24 @@
           <button id="zoomAuto" class="on">auto</button><button id="zoomTol">±2°</button>
         </div>
         <div class="plot-legend">
-          <span><i class="ln ln-tilt"></i>tilt θ</span>
+          <span><i class="ln ln-tilt"></i>bundle tilt θ</span>
           <span><i class="ln ln-tol"></i>±0.5° tolerance</span>
           <span><i class="ln ln-u"></i>carriage u</span>
           <span><i class="ln ln-ideal"></i>ideal u*</span>
-          <span><i class="ln ln-ref"></i>setpoint</span>
+          <span><i class="ln ln-p"></i>drive power</span>
         </div>
       </div>
-      <canvas id="plot" aria-label="Plot of tilt and carriage position over time"></canvas>
+      <canvas id="plot" aria-label="Plot of tilt, carriage position and drive power over time"></canvas>
     </section>
 
     <section class="card specs">
       <h2>Design &amp; sizing</h2>
       <div class="spec-grid" id="specs"></div>
-      <p class="note">Model: 3-DOF nonlinear rigid-body dynamics (beam pitch about the hook, bundle sway in the slings, counterweight carriage),
-        a servo drive with force, speed and acceleration limits and motor lag, rail friction, end buffers, a noisy IMU and a 100 Hz PID.
+      <div class="power-table" id="powerTable"></div>
+      <p class="note">Model: multibody dynamics of the lift. The beam with the counterweight carriage pivots on the hook, which rises with the hoist.
+        The bundle is a free rigid body on elastic, tension-only textile slings (2 % stretch at WLL), and it rests on the floor through
+        contact with friction. The drive is a slow gear motor (0.05 m/s, 0.05 m/s²). The controller is quasi-static and uses an IMU and two
+        load pins, with a tilt interlock on the hoist.
         Derivation and assumptions: <a href="https://github.com/superdupercharged/active-balance-sim/blob/main/docs/physics.md" target="_blank" rel="noopener">physics.md</a> ·
         <a href="https://github.com/superdupercharged/active-balance-sim/blob/main/docs/controller.md" target="_blank" rel="noopener">controller.md</a> ·
         <a href="https://github.com/superdupercharged/active-balance-sim/blob/main/docs/assumptions.md" target="_blank" rel="noopener">assumptions.md</a></p>

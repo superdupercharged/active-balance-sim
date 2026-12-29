@@ -1,12 +1,22 @@
 import { describe, expect, it } from 'vitest';
 import { defaultParams } from '../src/sim/params';
-import { accelerations, derive, energy, type MechState } from '../src/sim/model';
+import { derive, dynamics, energy, type State } from '../src/sim/model';
 import { Simulation } from '../src/sim/simulation';
-import { idealCarriage, maxCorrectable, requiredMass, restoringD, staticTilt } from '../src/sim/sizing';
+import { idealCarriage, maxCorrectable, powerCase, requiredMass, restoringD, staticTilt } from '../src/sim/sizing';
 
 const DEG = Math.PI / 180;
 const p = defaultParams();
-const k = derive(p.plant);
+
+const lift = (e: number, balancer: boolean, speed = p.hoist.defaultSpeed) => {
+  const s = new Simulation(defaultParams(), 1, e);
+  s.hoistSpeed = speed;
+  s.setBalancer(balancer);
+  s.advance(1);
+  s.setHoist('up');
+  s.runUntil((x) => x.hoistCmd === 'stop', 400);
+  s.advance(20);
+  return s;
+};
 
 describe('sizing', () => {
   it('matches the numbers in docs/physics.md', () => {
@@ -16,79 +26,84 @@ describe('sizing', () => {
     expect(staticTilt(p.plant, 0.5) / DEG).toBeCloseTo(20.78, 2);
     expect(idealCarriage(p.plant, 0.5)).toBeCloseTo(0.8, 6);
   });
+
+  it('drive power for the slow profile is small', () => {
+    const level = powerCase(p.plant, p.drive, 1, 'level');
+    expect(level.Pel).toBeLessThan(150);
+    const tilted = powerCase(p.plant, p.drive, 20.8, 'tilted');
+    expect(tilted.Fgravity).toBeCloseTo(8700, -2);
+  });
 });
 
-describe('equations of motion', () => {
-  it('static equilibrium from the EOM equals the closed-form tilt', () => {
-    for (const [e, u] of [[0.5, 0], [0.2, 0.1], [-0.4, -0.2]]) {
-      const s: MechState = { th: staticTilt(p.plant, e, u), ph: 0, u, dth: 0, dph: 0, du: 0 };
-      const Fhold = p.plant.mc * p.plant.g * Math.sin(s.th); // force holding the carriage
-      const acc = accelerations(p.plant, k, s, e, { Fu: Fhold, Qth: 0, Qph: 0 });
-      for (const a of acc) expect(Math.abs(a)).toBeLessThan(1e-9);
-    }
-  });
-
-  it('conserves energy without damping, drive or friction', () => {
-    const pp = { ...p.plant, zetaPitch: 0, zetaSway: 0 };
-    const kk = derive(pp);
-    let s: MechState = { th: 0.02, ph: -0.1, u: 0.2, dth: 0, dph: 0.2, du: -0.1 };
-    const e = 0.3;
-    const E0 = energy(pp, kk, s, e);
-    const dt = 0.0005;
-    const f = (x: MechState) => accelerations(pp, kk, x, e, { Fu: 0, Qth: 0, Qph: 0 });
-    for (let i = 0; i < 3000; i++) {
-      // RK4
-      const add = (a: MechState, d: number[], h: number): MechState => ({
-        th: a.th + h * d[0], ph: a.ph + h * d[1], u: a.u + h * d[2], dth: a.dth + h * d[3], dph: a.dph + h * d[4], du: a.du + h * d[5],
-      });
-      const der = (a: MechState) => [a.dth, a.dph, a.du, ...f(a)];
+describe('model', () => {
+  it('conserves energy without damping (bundle hanging, slings elastic, carriage free)', () => {
+    const pp = { ...p.plant };
+    const k = derive(pp);
+    const yH = 4.0;
+    // start slightly off equilibrium: pitch, sway and a bounce
+    let s: State = { th: 0.05, u: 0.1, xB: 0.05, yB: yH - pp.h - pp.L - 0.02 - k.d, ps: 0.03, dth: 0, du: 0.05, dxB: 0, dyB: 0, dps: 0 };
+    const inp = { yH, vH: 0, aH: 0, e: 0.2, Fu: 0, Fd: [0, 0] as [number, number] };
+    const E0 = energy(pp, k, s, yH, inp.e);
+    const dt = 0.0002;
+    const der = (x: State) => {
+      const a = dynamics(pp, k, x, inp, undefined, false);
+      return [x.dth, x.du, x.dxB, x.dyB, x.dps, ...a];
+    };
+    const add = (x: State, d: number[], h: number): State => ({
+      th: x.th + h * d[0], u: x.u + h * d[1], xB: x.xB + h * d[2], yB: x.yB + h * d[3], ps: x.ps + h * d[4],
+      dth: x.dth + h * d[5], du: x.du + h * d[6], dxB: x.dxB + h * d[7], dyB: x.dyB + h * d[8], dps: x.dps + h * d[9],
+    });
+    for (let i = 0; i < 10000; i++) {
       const k1 = der(s), k2 = der(add(s, k1, dt / 2)), k3 = der(add(s, k2, dt / 2)), k4 = der(add(s, k3, dt));
       s = add(s, k1.map((v, j) => (v + 2 * k2[j] + 2 * k3[j] + k4[j]) / 6), dt);
     }
-    // 1.5 s of free motion: the unbraked carriage slides along the tilted rail while pitch and sway exchange energy
-    expect(Math.abs(energy(pp, kk, s, e) - E0)).toBeLessThan(1e-3);
+    expect(Math.abs(energy(pp, k, s, yH, inp.e) - E0)).toBeLessThan(0.05);
   });
 
-  it('balancer off: the bundle hangs at the analytic tilt and the carriage stays parked', () => {
-    const sim = new Simulation();
-    sim.settleStatic(0.5, 0);
-    sim.advance(5);
-    expect(sim.s.th / DEG).toBeCloseTo(20.78, 1);
-    expect(Math.abs(sim.s.u)).toBeLessThan(0.002);
+  it('bundle rests on the floor with slack belts at the start', () => {
+    const s = new Simulation(defaultParams(), 1, 0.3);
+    s.advance(2);
+    const t = s.telemetry();
+    expect(t.phase).toBe('slack');
+    expect(t.tension[0] + t.tension[1]).toBe(0);
+    expect(t.normal[0] + t.normal[1]).toBeCloseTo(p.plant.M * p.plant.g, -1);
+    expect(Math.abs(t.ps)).toBeLessThan(1e-4);
+  });
+
+  it('without balancer the lifted bundle hangs at the analytic tilt (+ unequal sling stretch)', () => {
+    const s = lift(0.25, false);
+    const th = s.telemetry().ps / DEG;
+    const rigid = staticTilt(p.plant, 0.25) / DEG;
+    expect(th).toBeGreaterThan(rigid);
+    expect(th - rigid).toBeLessThan(0.7);
+  });
+
+  it('belts can only be re-positioned while slack on the floor', () => {
+    const s = new Simulation(defaultParams(), 1, 0);
+    s.advance(0.5);
+    expect(s.setMisalignment(0.2)).toBe(true);
+    s.setHoist('up');
+    s.advance(15);
+    expect(s.setMisalignment(0.4)).toBe(false);
   });
 });
 
-describe('closed loop', () => {
-  it('levels the worst case (δ = +0.5 m) within tolerance in < 10 s and stays there', () => {
-    const sim = new Simulation();
-    sim.settleStatic(0.5, 0);
-    sim.setBalancer(true);
-    sim.advance(10);
-    let maxTh = 0;
-    for (let i = 0; i < 20000; i++) { sim.step(); maxTh = Math.max(maxTh, Math.abs(sim.s.th)); }
-    expect(maxTh).toBeLessThan(p.ctrl.tolerance);
-    expect(sim.s.u).toBeCloseTo(0.8, 2);
-  });
+describe('quasi-static balancer during a slow lift', () => {
+  for (const e of [0.5, 0.25, -0.4]) {
+    it(`δ = ${e} m at 2 m/min: lifts off nearly level and ends within tolerance`, () => {
+      const s = lift(e, true);
+      const t = s.telemetry();
+      expect(t.peakTiltHanging / DEG).toBeLessThan(1.0);
+      expect(Math.abs(t.ps)).toBeLessThan(p.ctrl.tolerance);
+      expect(t.u).toBeCloseTo(idealCarriage(p.plant, e), 1);
+      expect(t.peakPel).toBeLessThan(100);
+      expect(t.peakF).toBeLessThan(2000);
+    });
+  }
 
-  it('follows slider changes over the full ±0.5 m range', () => {
-    const sim = new Simulation();
-    sim.settleStatic(0, 0);
-    sim.setBalancer(true);
-    for (const e of [-0.5, 0.35, 0.5, -0.1]) {
-      sim.setMisalignment(e);
-      sim.advance(20);
-      expect(Math.abs(sim.s.th)).toBeLessThan(p.ctrl.tolerance);
-      expect(sim.s.u).toBeCloseTo(idealCarriage(p.plant, e), 1);
-    }
-  });
-
-  it('rejects a push on the bundle end', () => {
-    const sim = new Simulation();
-    sim.settleStatic(0.2, 0.32);
-    sim.setBalancer(true);
-    sim.advance(5);
-    sim.push(1, 1500);
-    sim.advance(15);
-    expect(Math.abs(sim.s.th)).toBeLessThan(p.ctrl.tolerance);
+  it('δ = 0.5 m at 4 m/min stays below 2°', () => {
+    const s = lift(0.5, true, 4 / 60);
+    expect(s.telemetry().peakTiltHanging / DEG).toBeLessThan(2);
+    expect(Math.abs(s.telemetry().ps)).toBeLessThan(p.ctrl.tolerance);
   });
 });

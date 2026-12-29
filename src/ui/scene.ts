@@ -1,26 +1,30 @@
-/** Canvas renderer for the side view: hall, crane, hook, spreader beam + carriage, slings, bundle. */
+/** Canvas renderer for the side view: hall, crane + hoist, hook, spreader beam + carriage, slings, bundle, floor. */
 import type { SimParams } from '../sim/params';
 import { usableStroke } from '../sim/params';
-import { derive, kinematics, type MechState, type Vec } from '../sim/model';
+import { derive, type Derived, geometry, type Geometry, type State, type Vec } from '../sim/model';
 import type { Telemetry } from '../sim/simulation';
 import { staticTilt } from '../sim/sizing';
 
 const DEG = 180 / Math.PI;
-const VIEW = { x0: -3.15, x1: 3.15, y0: -4.3, y1: 2.05 };
+/** world window in metres; floor at y = 0 */
+const VIEW = { x0: -3.15, x1: 3.15, y0: -0.35, y1: 6.0 };
+const TROLLEY_Y = 5.55;
 
 export class Scene {
   private ctx: CanvasRenderingContext2D;
   private W = 0;
   private H = 0;
   private dpr = 1;
-  private s = 100; // px per metre
+  private s = 100;
   private cx = 0;
   private cy = 0;
+  private k: Derived;
 
   constructor(private canvas: HTMLCanvasElement, private p: SimParams) {
     const ctx = canvas.getContext('2d');
     if (!ctx) throw new Error('2D canvas not supported');
     this.ctx = ctx;
+    this.k = derive(p.plant);
     new ResizeObserver(() => this.resize()).observe(canvas);
     this.resize();
   }
@@ -36,11 +40,9 @@ export class Scene {
     const vh = VIEW.y1 - VIEW.y0;
     this.s = Math.min(this.W / vw, this.H / vh);
     this.cx = this.W / 2;
-    // floor at the canvas bottom; spare height shows more of the roof
-    this.cy = this.H + VIEW.y0 * this.s;
+    this.cy = this.H + VIEW.y0 * this.s; // floor region at the canvas bottom
   }
 
-  /** world (m, y up) → CSS px */
   private px(v: Vec): Vec {
     return [this.cx + v[0] * this.s, this.cy - v[1] * this.s];
   }
@@ -75,30 +77,29 @@ export class Scene {
     this.world();
   }
 
-  draw(tm: Telemetry, s: MechState, ballastOn: boolean) {
+  draw(tm: Telemetry, s: State) {
     const { ctx, p } = this;
     const pp = p.plant;
-    const k = derive(pp);
-    const kin = kinematics(pp, k, s, tm.e);
+    const geo = geometry(pp, this.k, s, tm.yH, tm.e);
     this.screen();
     ctx.clearRect(0, 0, this.W, this.H);
     this.background();
     this.world();
-    this.crane();
+    this.crane(tm.yH);
 
-    // ghost: where the bundle would hang without balancer
-    if (ballastOn) {
-      const thG = staticTilt(pp, tm.e, 0);
-      const kg = kinematics(pp, k, { th: thG, ph: 0, u: 0, dth: 0, dph: 0, du: 0 }, tm.e);
+    // ghost: how the bundle would hang without the balancer
+    if (tm.mode === 'active' && tm.phase === 'hanging') {
+      const thG = staticTilt(pp, tm.e, 0) - s.ps;
       ctx.save();
+      ctx.translate(...geo.bundleCG);
+      ctx.rotate(thG);
+      ctx.translate(-geo.bundleCG[0], -geo.bundleCG[1]);
       ctx.setLineDash([0.06, 0.05]);
       ctx.lineWidth = 0.015;
       ctx.strokeStyle = 'rgba(154,164,178,0.45)';
-      this.bundlePath(kg.bundleEndsTop, kg.n, pp.bundleHeight);
-      ctx.stroke();
       ctx.beginPath();
-      ctx.moveTo(...kg.beamEnds[0]);
-      ctx.lineTo(...kg.beamEnds[1]);
+      geo.corners.forEach((c, i) => (i ? ctx.lineTo(...c) : ctx.moveTo(...c)));
+      ctx.closePath();
       ctx.stroke();
       ctx.restore();
     }
@@ -109,61 +110,20 @@ export class Scene {
     ctx.lineWidth = 0.012;
     ctx.strokeStyle = 'rgba(242,183,5,0.35)';
     ctx.beginPath();
-    ctx.moveTo(0, 0);
-    ctx.lineTo(0, VIEW.y0 + 0.2);
+    ctx.moveTo(0, tm.yH);
+    ctx.lineTo(0, 0);
     ctx.stroke();
     ctx.restore();
 
-    // slings (behind bundle, in front of beam)
-    const wll = 3000 * pp.g;
-    for (let i = 0; i < 2; i++) {
-      const top: Vec = [kin.beamEnds[i][0] - 0.13 * kin.n[0], kin.beamEnds[i][1] - 0.13 * kin.n[1]];
-      const bot = kin.belts[i];
-      const load = Math.max(0, tm.tension[i]) / wll;
-      ctx.strokeStyle = slingColor(load);
-      ctx.lineWidth = 0.075;
-      ctx.lineCap = 'butt';
-      ctx.beginPath();
-      ctx.moveTo(...top);
-      ctx.lineTo(...bot);
-      ctx.stroke();
-      ctx.strokeStyle = 'rgba(0,0,0,0.25)';
-      ctx.lineWidth = 0.012;
-      ctx.beginPath();
-      ctx.moveTo(top[0], top[1]);
-      ctx.lineTo(bot[0], bot[1]);
-      ctx.stroke();
-    }
-
+    this.slings(geo, tm);
     this.beam(s, tm);
-    this.bundle(kin, tm);
+    this.bundle(geo, tm);
 
-    // CG markers
-    this.cgMark(kin.bundleCG, '#ffffff');
-    const sys = systemCG(p, kin, s);
-    this.cgMark(sys, '#f2b705');
-
-    this.angle(kin, tm);
-
-    // labels
-    for (let i = 0; i < 2; i++) {
-      const top = kin.beamEnds[i];
-      const bot = kin.belts[i];
-      const mid: Vec = [(top[0] + bot[0]) / 2 + (i === 0 ? -0.12 : 0.12), (top[1] + bot[1]) / 2];
-      const t = tm.tension[i];
-      this.text(`${(t / 1000).toFixed(1)} kN`, mid, { align: i === 0 ? 'right' : 'left', color: slingColor(t / wll), bg: true });
-      this.text(`${(t / pp.g / 1000).toFixed(2)} t`, mid, { align: i === 0 ? 'right' : 'left', color: '#8a94a6', size: 10, dy: 16 });
-    }
-    const beltPos = [1 + tm.e, 3 + tm.e];
-    for (let i = 0; i < 2; i++) {
-      const b = kin.belts[i];
-      const below: Vec = [b[0] - (pp.bundleHeight + 0.22) * kin.n[0], b[1] - (pp.bundleHeight + 0.22) * kin.n[1]];
-      this.text(`${beltPos[i].toFixed(2)} m`, below, { color: '#e7eaf0', bg: true, size: 11 });
-    }
-    const cLbl: Vec = [kin.carriage[0] - 0.62 * kin.n[0], kin.carriage[1] - 0.62 * kin.n[1]];
-    const uAbs = Math.abs(tm.u) < 0.0005 ? 0 : tm.u;
-    this.text(`${(pp.mc / 1000).toFixed(1)} t · u ${uAbs >= 0 ? '+' : '−'}${Math.abs(uAbs).toFixed(3)} m`, cLbl, { color: '#f2b705', bg: true, weight: '700' });
-
+    this.cgMark(geo.bundleCG, '#ffffff');
+    this.cgMark(systemCG(p, geo), '#f2b705');
+    this.angle(geo, tm);
+    this.clearance(geo, tm);
+    this.labels(geo, tm);
     this.screen();
   }
 
@@ -174,63 +134,50 @@ export class Scene {
     g.addColorStop(1, '#0c1016');
     ctx.fillStyle = g;
     ctx.fillRect(0, 0, W, H);
-    // hall wall panels
     this.world();
     ctx.strokeStyle = 'rgba(255,255,255,0.035)';
     ctx.lineWidth = 0.02;
     for (let x = -6; x <= 6; x += 1.5) {
       ctx.beginPath();
-      ctx.moveTo(x, VIEW.y0 - 1);
-      ctx.lineTo(x, VIEW.y1 + 1);
+      ctx.moveTo(x, 0);
+      ctx.lineTo(x, 12);
       ctx.stroke();
     }
-    for (let y = -4; y <= 2; y += 1) {
+    for (let y = 1; y <= 8; y += 1) {
       ctx.beginPath();
       ctx.moveTo(-8, y);
       ctx.lineTo(8, y);
       ctx.stroke();
     }
-    // floor
-    const fy = VIEW.y0 + 0.12;
+    // floor slab + edge stripe
     ctx.fillStyle = '#0a0d12';
-    ctx.fillRect(-8, fy - 2, 16, 2);
+    ctx.fillRect(-8, -3, 16, 3);
+    ctx.fillStyle = '#20262f';
+    ctx.fillRect(-8, -0.03, 16, 0.03);
     ctx.save();
     ctx.beginPath();
-    ctx.rect(-8, fy - 0.08, 16, 0.08);
+    ctx.rect(-8, -0.11, 16, 0.08);
     ctx.clip();
     ctx.fillStyle = '#f2b705';
-    ctx.fillRect(-8, fy - 0.08, 16, 0.08);
+    ctx.fillRect(-8, -0.11, 16, 0.08);
     ctx.fillStyle = '#111';
     for (let x = -8; x < 8; x += 0.3) {
       ctx.beginPath();
-      ctx.moveTo(x, fy - 0.08);
-      ctx.lineTo(x + 0.15, fy);
-      ctx.lineTo(x + 0.3, fy);
-      ctx.lineTo(x + 0.15, fy - 0.08);
+      ctx.moveTo(x, -0.11);
+      ctx.lineTo(x + 0.15, -0.03);
+      ctx.lineTo(x + 0.3, -0.03);
+      ctx.lineTo(x + 0.15, -0.11);
       ctx.fill();
     }
     ctx.restore();
   }
 
-  private crane() {
+  private crane(yH: number) {
     const { ctx } = this;
-    // bridge girder (box girder with truss)
-    const gy0 = 1.72;
-    const gy1 = 2.2;
-    // roof structure above the bridge
+    const gy0 = TROLLEY_Y + 0.5;
+    const gy1 = gy0 + 0.48;
     ctx.fillStyle = '#0d1118';
     ctx.fillRect(-8, gy1, 16, 20);
-    ctx.strokeStyle = 'rgba(255,255,255,0.04)';
-    ctx.lineWidth = 0.03;
-    for (let x = -8; x < 8; x += 1.2) {
-      ctx.beginPath();
-      ctx.moveTo(x, gy1);
-      ctx.lineTo(x + 0.6, gy1 + 0.9);
-      ctx.lineTo(x + 1.2, gy1);
-      ctx.stroke();
-    }
-    ctx.fillStyle = 'rgba(255,236,190,0.5)';
-    for (const x of [-2.4, 2.4]) ctx.fillRect(x - 0.3, gy1 + 0.95, 0.6, 0.04);
     ctx.fillStyle = '#2a3340';
     ctx.fillRect(-8, gy0, 16, gy1 - gy0);
     ctx.strokeStyle = '#3a4656';
@@ -244,64 +191,88 @@ export class Scene {
     }
     ctx.fillStyle = '#1d242e';
     ctx.fillRect(-8, gy0, 16, 0.05);
-    // trolley (underslung)
+    // trolley with hoist drum
+    const ty = TROLLEY_Y;
     ctx.fillStyle = '#d9a404';
-    roundRectW(ctx, -0.55, 1.2, 1.1, 0.45, 0.06);
+    roundRect(ctx, -0.55, ty - 0.02, 1.1, 0.45, 0.06);
     ctx.fill();
     ctx.fillStyle = '#b48700';
-    ctx.fillRect(-0.55, 1.2, 1.1, 0.06);
+    ctx.fillRect(-0.55, ty - 0.02, 1.1, 0.06);
     ctx.fillStyle = '#1b1f26';
     for (const x of [-0.38, 0.38]) {
       ctx.beginPath();
-      ctx.arc(x, 1.69, 0.06, 0, Math.PI * 2);
+      ctx.arc(x, ty + 0.47, 0.06, 0, Math.PI * 2);
       ctx.fill();
     }
-    // drum
     ctx.fillStyle = '#7a6420';
     ctx.beginPath();
-    ctx.arc(0, 1.42, 0.14, 0, Math.PI * 2);
+    ctx.arc(0, ty + 0.2, 0.14, 0, Math.PI * 2);
     ctx.fill();
-    ctx.strokeStyle = '#3b3214';
-    ctx.lineWidth = 0.015;
-    ctx.stroke();
-    // ropes
+    // ropes down to the hook block
+    const blockTop = yH + 0.58;
     ctx.strokeStyle = '#aeb6c2';
     ctx.lineWidth = 0.022;
     for (const x of [-0.11, 0.11]) {
       ctx.beginPath();
-      ctx.moveTo(x, 1.2);
-      ctx.lineTo(x, 0.55);
+      ctx.moveTo(x, ty - 0.02);
+      ctx.lineTo(x, blockTop);
       ctx.stroke();
     }
     // hook block
     ctx.fillStyle = '#f2b705';
-    roundRectW(ctx, -0.18, 0.2, 0.36, 0.38, 0.06);
+    roundRect(ctx, -0.18, yH + 0.2, 0.36, 0.38, 0.06);
     ctx.fill();
     ctx.fillStyle = '#1b1f26';
     ctx.beginPath();
-    ctx.arc(0, 0.46, 0.07, 0, Math.PI * 2);
+    ctx.arc(0, yH + 0.46, 0.07, 0, Math.PI * 2);
     ctx.fill();
     ctx.fillStyle = '#111';
-    for (let i = 0; i < 3; i++) ctx.fillRect(-0.18, 0.24 + i * 0.05, 0.36, 0.018);
+    for (let i = 0; i < 3; i++) ctx.fillRect(-0.18, yH + 0.24 + i * 0.05, 0.36, 0.018);
     // hook
     ctx.strokeStyle = '#c9ced6';
     ctx.lineWidth = 0.05;
     ctx.lineCap = 'round';
     ctx.beginPath();
-    ctx.moveTo(-0.1, 0.2);
-    ctx.lineTo(-0.1, 0);
-    ctx.arc(0, 0, 0.1, Math.PI, 2 * Math.PI + 0.55, false);
+    ctx.moveTo(-0.1, yH + 0.2);
+    ctx.lineTo(-0.1, yH);
+    ctx.arc(0, yH, 0.1, Math.PI, 2 * Math.PI + 0.55, false);
     ctx.stroke();
   }
 
-  private beam(s: MechState, tm: Telemetry) {
+  private slings(geo: Geometry, tm: Telemetry) {
+    const { ctx, p } = this;
+    const pp = p.plant;
+    const wll = pp.slingWLL * pp.g;
+    for (let i = 0; i < 2; i++) {
+      const A = geo.beamEnds[i];
+      const B = geo.belts[i];
+      const d = Math.hypot(A[0] - B[0], A[1] - B[1]);
+      ctx.strokeStyle = tm.tension[i] > 1 ? slingColor(tm.tension[i] / wll) : '#9aa4b2';
+      ctx.lineWidth = 0.075;
+      ctx.lineCap = 'butt';
+      ctx.beginPath();
+      ctx.moveTo(...A);
+      if (d < pp.L - 1e-3) {
+        // slack belt: sagging curve of the same length (approximation)
+        const sag = Math.sqrt(Math.max(0, pp.L * pp.L - d * d)) * 0.55;
+        const mid: Vec = [(A[0] + B[0]) / 2 + (i === 0 ? -sag : sag), (A[1] + B[1]) / 2];
+        ctx.quadraticCurveTo(mid[0], mid[1], B[0], B[1]);
+      } else {
+        ctx.lineTo(...B);
+      }
+      ctx.stroke();
+    }
+  }
+
+  private beam(s: State, tm: Telemetry) {
     const { ctx, p } = this;
     const pp = p.plant;
     const half = pp.beamLength / 2;
     ctx.save();
+    ctx.translate(0, tm.yH);
     ctx.rotate(s.th);
     ctx.translate(0, -pp.h);
-    // lug plate up to the hook pin
+    // lug plate
     ctx.fillStyle = '#5d6b7d';
     ctx.beginPath();
     ctx.moveTo(-0.16, 0.13);
@@ -314,7 +285,7 @@ export class Scene {
     ctx.beginPath();
     ctx.arc(0, pp.h, 0.035, 0, Math.PI * 2);
     ctx.fill();
-    // beam body
+    // beam
     const g = ctx.createLinearGradient(0, 0.13, 0, -0.13);
     g.addColorStop(0, '#6b7a8d');
     g.addColorStop(1, '#3f4a59');
@@ -323,7 +294,6 @@ export class Scene {
     ctx.fillStyle = '#2b333f';
     ctx.fillRect(-half, 0.1, 2 * half, 0.03);
     ctx.fillRect(-half, -0.13, 2 * half, 0.03);
-    // stiffeners
     ctx.strokeStyle = 'rgba(0,0,0,0.25)';
     ctx.lineWidth = 0.012;
     for (let x = -half + 0.25; x < half; x += 0.25) {
@@ -332,36 +302,31 @@ export class Scene {
       ctx.lineTo(x, 0.1);
       ctx.stroke();
     }
-    // rail with ticks
+    // rail + ticks
     ctx.fillStyle = '#9aa6b5';
     ctx.fillRect(-half, 0.13, 2 * half, 0.025);
     ctx.fillStyle = '#c9ced6';
-    for (let x = -1; x <= 1.0001; x += 0.25) {
-      ctx.fillRect(x - 0.004, 0.155, 0.008, Math.abs(x) < 1e-6 ? 0.06 : 0.03);
-    }
-    // stroke limits + end buffers
+    for (let x = -1; x <= 1.0001; x += 0.25) ctx.fillRect(x - 0.004, 0.155, 0.008, Math.abs(x) < 1e-6 ? 0.06 : 0.03);
     const lim = usableStroke(pp);
     ctx.fillStyle = 'rgba(248,113,113,0.8)';
     for (const sg of [-1, 1]) {
       ctx.fillRect(sg * (lim + pp.carriageLength / 2) - (sg > 0 ? 0 : 0.05), 0.13, 0.05, 0.07);
       ctx.fillRect(sg * half - (sg > 0 ? 0.035 : 0), -0.16, 0.035, 0.38);
     }
-    // padeyes at the ends
     ctx.fillStyle = '#5d6b7d';
     for (const sg of [-1, 1]) {
       ctx.beginPath();
-      ctx.arc(sg * half, -0.13, 0.05, 0, Math.PI * 2);
+      ctx.arc(sg * half, 0, 0.05, 0, Math.PI * 2);
       ctx.fill();
     }
-    // ideal carriage position marker
-    ctx.fillStyle = 'rgba(167,139,250,0.9)';
+    // ideal position marker
     const ui = Math.max(-lim, Math.min(lim, tm.uIdeal));
+    ctx.fillStyle = 'rgba(167,139,250,0.9)';
     ctx.beginPath();
     ctx.moveTo(ui, 0.42);
     ctx.lineTo(ui - 0.04, 0.5);
     ctx.lineTo(ui + 0.04, 0.5);
     ctx.fill();
-
     // carriage (U-saddle, front cheek)
     const u = s.u;
     const cw = pp.carriageLength;
@@ -369,11 +334,11 @@ export class Scene {
     ctx.shadowColor = 'rgba(242,183,5,0.35)';
     ctx.shadowBlur = 12 * this.dpr;
     ctx.fillStyle = '#e0a800';
-    roundRectW(ctx, u - cw / 2, -0.35, cw, 0.7, 0.025);
+    roundRect(ctx, u - cw / 2, -0.35, cw, 0.7, 0.025);
     ctx.fill();
     ctx.restore();
     ctx.save();
-    roundRectW(ctx, u - cw / 2, -0.35, cw, 0.7, 0.025);
+    roundRect(ctx, u - cw / 2, -0.35, cw, 0.7, 0.025);
     ctx.clip();
     ctx.fillStyle = 'rgba(20,20,20,0.85)';
     for (let y = -0.5; y < 0.5; y += 0.12) {
@@ -389,18 +354,16 @@ export class Scene {
     ctx.restore();
     ctx.strokeStyle = '#7a5c00';
     ctx.lineWidth = 0.012;
-    roundRectW(ctx, u - cw / 2, -0.35, cw, 0.7, 0.025);
+    roundRect(ctx, u - cw / 2, -0.35, cw, 0.7, 0.025);
     ctx.stroke();
-    // wheels on the top flange
     ctx.fillStyle = '#1b1f26';
     for (const dx of [-0.06, 0.06]) {
       ctx.beginPath();
       ctx.arc(u + dx, 0.18, 0.03, 0, Math.PI * 2);
       ctx.fill();
     }
-    // velocity arrow
-    if (Math.abs(tm.du) > 0.005) {
-      const len = tm.du * 1.6;
+    if (Math.abs(tm.du) > 0.002) {
+      const len = Math.sign(tm.du) * (0.12 + Math.abs(tm.du) * 6);
       ctx.strokeStyle = '#f2b705';
       ctx.fillStyle = '#f2b705';
       ctx.lineWidth = 0.025;
@@ -418,29 +381,15 @@ export class Scene {
     ctx.restore();
   }
 
-  private bundlePath(ends: [Vec, Vec], n: Vec, H: number) {
-    const { ctx } = this;
-    const [a, b] = ends;
-    ctx.beginPath();
-    ctx.moveTo(...a);
-    ctx.lineTo(...b);
-    ctx.lineTo(b[0] - H * n[0], b[1] - H * n[1]);
-    ctx.lineTo(a[0] - H * n[0], a[1] - H * n[1]);
-    ctx.closePath();
-  }
-
-  private bundle(kin: ReturnType<typeof kinematics>, tm: Telemetry) {
+  private bundle(geo: Geometry, tm: Telemetry) {
     const { ctx, p } = this;
     const pp = p.plant;
     const H = pp.bundleHeight;
-    const th = Math.atan2(kin.e1[1], kin.e1[0]);
-    const c = kin.bundleEndsTop;
-    const mid: Vec = [(c[0][0] + c[1][0]) / 2, (c[0][1] + c[1][1]) / 2];
+    const top: Vec = [(geo.corners[0][0] + geo.corners[1][0]) / 2, (geo.corners[0][1] + geo.corners[1][1]) / 2];
     ctx.save();
-    ctx.translate(mid[0], mid[1]);
-    ctx.rotate(th);
+    ctx.translate(...top);
+    ctx.rotate(Math.atan2(geo.b1[1], geo.b1[0]));
     const half = pp.bundleLength / 2;
-    // shadow
     ctx.save();
     ctx.shadowColor = 'rgba(199,122,69,0.25)';
     ctx.shadowBlur = 18 * this.dpr;
@@ -454,7 +403,6 @@ export class Scene {
     g.addColorStop(1, '#6e3a20');
     ctx.fillStyle = g;
     ctx.fillRect(-half, -H, 2 * half, H);
-    // tubes
     const rows = 7;
     for (let r = 1; r < rows; r++) {
       const y = -(r / rows) * H;
@@ -464,13 +412,7 @@ export class Scene {
       ctx.moveTo(-half, y);
       ctx.lineTo(half, y);
       ctx.stroke();
-      ctx.strokeStyle = 'rgba(255,210,170,0.18)';
-      ctx.beginPath();
-      ctx.moveTo(-half, y + 0.012);
-      ctx.lineTo(half, y + 0.012);
-      ctx.stroke();
     }
-    // tube ends
     for (const sg of [-1, 1]) {
       ctx.fillStyle = '#5a2f18';
       ctx.fillRect(sg > 0 ? half - 0.04 : -half, -H, 0.04, H);
@@ -485,14 +427,13 @@ export class Scene {
         ctx.fill();
       }
     }
-    // ideal belt positions (ghost marks on top)
+    // ideal belt marks + belts
     ctx.fillStyle = 'rgba(255,255,255,0.25)';
-    for (const x of [-1, 1]) ctx.fillRect(x - 0.005 - 0, 0, 0.01, 0.08);
-    // belts wrapped around the bundle at 1+e, 3+e (relative to bundle centre: −1+e, 1+e)
-    const wll = 3000 * pp.g;
+    for (const x of [-1, 1]) ctx.fillRect(x - 0.005, 0, 0.01, 0.08);
+    const wll = pp.slingWLL * pp.g;
     for (let i = 0; i < 2; i++) {
       const x = (i === 0 ? -1 : 1) + tm.e;
-      ctx.fillStyle = slingColor(Math.max(0, tm.tension[i]) / wll);
+      ctx.fillStyle = tm.tension[i] > 1 ? slingColor(tm.tension[i] / wll) : '#9aa4b2';
       ctx.fillRect(x - 0.05, -H - 0.015, 0.1, H + 0.03);
       ctx.fillStyle = 'rgba(0,0,0,0.25)';
       ctx.fillRect(x - 0.05, -H - 0.015, 0.012, H + 0.03);
@@ -510,16 +451,13 @@ export class Scene {
     ctx.arc(0, 0, r, 0, Math.PI * 2);
     ctx.fill();
     ctx.fillStyle = '#0c1016';
-    ctx.beginPath();
-    ctx.moveTo(0, 0);
-    ctx.arc(0, 0, r, 0, Math.PI / 2);
-    ctx.closePath();
-    ctx.fill();
-    ctx.beginPath();
-    ctx.moveTo(0, 0);
-    ctx.arc(0, 0, r, Math.PI, Math.PI * 1.5);
-    ctx.closePath();
-    ctx.fill();
+    for (const a0 of [0, Math.PI]) {
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.arc(0, 0, r, a0, a0 + Math.PI / 2);
+      ctx.closePath();
+      ctx.fill();
+    }
     ctx.strokeStyle = '#0c1016';
     ctx.lineWidth = 0.012;
     ctx.beginPath();
@@ -528,18 +466,16 @@ export class Scene {
     ctx.restore();
   }
 
-  private angle(kin: ReturnType<typeof kinematics>, tm: Telemetry) {
+  private angle(geo: Geometry, tm: Telemetry) {
     const { ctx, p } = this;
     const tol = p.ctrl.tolerance;
-    const thDeg = tm.th * DEG;
-    const col = Math.abs(tm.th) <= tol ? '#34d399' : Math.abs(tm.th) <= 4 * tol ? '#fbbf24' : '#f87171';
-    const H = p.plant.bundleHeight;
-    // origin: the lower bundle end, bottom corner; reference line points along the bundle, horizontally
-    const left = tm.th >= 0;
-    const top = kin.bundleEndsTop[left ? 0 : 1];
-    const o: Vec = [top[0] - H * kin.n[0], top[1] - H * kin.n[1]];
+    const th = tm.ps;
+    if (tm.phase === 'slack') return;
+    const col = Math.abs(th) <= tol ? '#34d399' : Math.abs(th) <= 4 * tol ? '#fbbf24' : '#f87171';
+    const left = th >= 0;
+    const o = left ? geo.corners[3] : geo.corners[2];
     const a0 = left ? 0 : Math.PI;
-    const a1 = left ? tm.th : Math.PI + tm.th;
+    const a1 = left ? th : Math.PI + th;
     const R = 1.5;
     const dir = left ? 1 : -1;
     ctx.save();
@@ -556,16 +492,62 @@ export class Scene {
     ctx.beginPath();
     ctx.arc(o[0], o[1], R, Math.min(a0, a1), Math.max(a0, a1));
     ctx.stroke();
-    const lp: Vec = [o[0] + dir * (R + 0.05), o[1] - 0.2];
-    this.text(`θ ${thDeg >= 0 ? '+' : '−'}${Math.abs(thDeg).toFixed(2)}°`, lp, { color: col, bg: true, weight: '700', align: left ? 'left' : 'right' });
+    const lp: Vec = [o[0] + dir * (R + 0.05), o[1] < 0.3 ? o[1] + 0.8 : o[1] - 0.18];
+    const d = th * DEG;
+    this.text(`θ ${d >= 0 ? '+' : '−'}${Math.abs(d).toFixed(2)}°`, lp, { color: col, bg: true, weight: '700', align: left ? 'left' : 'right' });
+  }
+
+  private clearance(geo: Geometry, tm: Telemetry) {
+    if (tm.clearance < 0.02) return;
+    const { ctx } = this;
+    const low = geo.corners[2][1] < geo.corners[3][1] ? geo.corners[2] : geo.corners[3];
+    const x = low[0] + (low === geo.corners[2] ? 0.25 : -0.25);
+    ctx.strokeStyle = 'rgba(96,165,250,0.8)';
+    ctx.fillStyle = 'rgba(96,165,250,0.8)';
+    ctx.lineWidth = 0.012;
+    ctx.beginPath();
+    ctx.moveTo(x, 0);
+    ctx.lineTo(x, low[1]);
+    ctx.stroke();
+    for (const [y, d] of [[0, 1], [low[1], -1]] as const) {
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+      ctx.lineTo(x - 0.04, y + d * 0.07);
+      ctx.lineTo(x + 0.04, y + d * 0.07);
+      ctx.fill();
+    }
+    this.text(`${(tm.clearance * 100).toFixed(0)} cm`, [x, low[1] / 2], { color: '#93c5fd', bg: true, size: 11, align: low === geo.corners[2] ? 'left' : 'right', dy: 0 });
+  }
+
+  private labels(geo: Geometry, tm: Telemetry) {
+    const pp = this.p.plant;
+    const wll = pp.slingWLL * pp.g;
+    for (let i = 0; i < 2; i++) {
+      const A = geo.beamEnds[i];
+      const B = geo.belts[i];
+      const mid: Vec = [(A[0] + B[0]) / 2 + (i === 0 ? -0.16 : 0.16), (A[1] + B[1]) / 2];
+      const t = tm.tension[i];
+      const al = i === 0 ? 'right' : 'left';
+      this.text(t > 1 ? `${(t / 1000).toFixed(1)} kN` : 'slack', mid, { align: al, color: t > 1 ? slingColor(t / wll) : '#8a94a6', bg: true });
+      if (t > 1) this.text(`${(t / pp.g / 1000).toFixed(2)} t`, mid, { align: al, color: '#8a94a6', size: 10, dy: 16 });
+    }
+    // belt positions on the bundle, below the bundle
+    const beltPos = [1 + tm.e, 3 + tm.e];
+    for (let i = 0; i < 2; i++) {
+      const b = geo.belts[i];
+      const below: Vec = [b[0] - (pp.bundleHeight + 0.2) * geo.bn[0], b[1] - (pp.bundleHeight + 0.2) * geo.bn[1]];
+      if (below[1] > 0.12) this.text(`${beltPos[i].toFixed(2)} m`, below, { color: '#e7eaf0', bg: true, size: 11 });
+    }
+    const cLbl: Vec = [geo.carriage[0] - 0.62 * geo.n[0], geo.carriage[1] - 0.62 * geo.n[1]];
+    const u = Math.abs(tm.u) < 0.0005 ? 0 : tm.u;
+    this.text(`${(pp.mc / 1000).toFixed(1)} t · u ${u >= 0 ? '+' : '−'}${Math.abs(u).toFixed(3)} m`, cLbl, { color: '#f2b705', bg: true, weight: '700' });
   }
 }
 
-/** Combined CG of beam, carriage and bundle (world). */
-function systemCG(p: SimParams, kin: ReturnType<typeof kinematics>, _s: MechState): Vec {
+function systemCG(p: SimParams, geo: Geometry): Vec {
   const pp = p.plant;
   const m = [pp.beamMass, pp.mc, pp.M];
-  const pts = [kin.beamCenter, kin.carriage, kin.bundleCG];
+  const pts = [geo.beamCenter, geo.carriage, geo.bundleCG];
   const mt = m[0] + m[1] + m[2];
   return [
     (m[0] * pts[0][0] + m[1] * pts[1][0] + m[2] * pts[2][0]) / mt,
@@ -573,7 +555,7 @@ function systemCG(p: SimParams, kin: ReturnType<typeof kinematics>, _s: MechStat
   ];
 }
 
-/** Sling colour by utilisation of a 3 t WLL sling: grey → amber → red. */
+/** Sling colour by utilisation of its WLL: grey → amber → red. */
 export function slingColor(util: number): string {
   const u = Math.max(0, Math.min(1.2, util));
   if (u < 0.6) return '#d7dce4';
@@ -590,4 +572,3 @@ function roundRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: numbe
   ctx.arcTo(x, y, x + w, y, r);
   ctx.closePath();
 }
-const roundRectW = roundRect;

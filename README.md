@@ -26,14 +26,18 @@ under the hook. The bundle then hangs level even when the belts are off by up to
 
 ## What the simulation shows
 
-* **Misalignment slider** (δ = −50 … +50 cm): the belt positions on the bundle (ideal: 1 m / 3 m).
-* **Nonlinear rigid-body dynamics** (Lagrangian, 3 DOF): beam/bundle pitch around the hook, longitudinal
-  sway of the bundle in the slings (parallelogram mode) and the counterweight carriage. All inertial coupling is included.
-* **Realistic drive**: a servo with force, speed and acceleration limits, motor lag, rail friction and end-stop buffers.
-  The counterweight is heavy (2.5 t), so its motion lags. That lag and the reaction forces on the load are what the controller has to handle.
-* **Tuned cascade controller**: tilt PID → carriage position → velocity → force, with gravity feed-forward and anti-windup.
-* **Live visualisation**: tilting bundle, moving counterweight, sling loads, tilt angle, all specs and a
-  real-time plot of the tilt against the tolerance band and the carriage motion.
+* **The lift from the floor.** The bundle starts on the floor with slack slings. **▲ Lift** raises the hook slowly (1 / 2 / 4 m/min)
+  up to 1 m clearance. The belts tighten, the light end lifts off first and the bundle tips, then it hangs free.
+* **Misalignment slider** (δ = −50 … +50 cm): belt positions on the bundle (ideal 1 m / 3 m). It only works while the bundle lies on
+  the floor, like re-slinging in reality.
+* **Multibody physics**: beam and carriage pivot on a hook that is moving up, the bundle is a free rigid body on elastic, tension-only
+  textile slings, and the floor contact has friction.
+* **Quasi-static balancer**: a 2.5 t weight is not moved dynamically. A slow gear-motor drive (0.05 m/s, 0.05 m/s²) trims the weight
+  *during* the pick-up. A tilt interlock pauses the hoist while the bundle tips with one end still on the floor, and the weight then creeps
+  to its position.
+* **Drive force and power**: live breakdown into inertia, gravity on the tilted rail and friction, mechanical and electrical
+  power and energy, plus a table of the theoretical power for each case.
+* **Real-time plot**: tilt against the ±0.5° tolerance, carriage against the ideal position, drive power.
 
 ## Key numbers (derived in [docs/physics.md](docs/physics.md))
 
@@ -45,10 +49,12 @@ under the hook. The bundle then hangs level even when the belts are off by up to
 | Chosen counterweight | **2500 kg** (6 % reserve, corrects up to δ = ±0.53 m) |
 | Usable carriage travel | ±0.85 m on the ±1.0 m rail |
 | Uncontrolled tilt per cm of misalignment | ≈ 0.43° / cm (20.8° at 50 cm) |
-| Pendulum periods (pitch / sway) | ≈ 2.7 s / 2.8 s (coupled) |
 | Level tolerance | ±0.5° |
 | Total hook load | 6.95 t (bundle + beam + counterweight) |
-| Levelling time | 6.9 s from the 20.8° worst case, 2.8 s from 10.7° (to stay within ±0.5°) |
+| Carriage drive | 0.05 m/s, 0.05 m/s², 10 kN max, η 0.75 |
+| Peak tilt after lift-off (balancer on, 2 m/min) | 0.63–0.81° for δ from 0.1 to 0.5 m, settling to < 0.05° |
+| Drive power, levelling during the lift | **≈ 50 W peak, < 0.8 kN** |
+| Drive power, correcting a load already hanging 21° | ≈ 635 W peak, 9 kN (gravity on the tilted rail dominates) |
 
 ## Run locally
 
@@ -68,7 +74,7 @@ Pushes to `main` are built and deployed to GitHub Pages by `.github/workflows/pa
 src/sim/        physics model, drive, controller, simulation loop (framework-free TypeScript)
 src/ui/         canvas scene renderer, real-time plot, telemetry panel
 scripts/        controller tuning (node)
-tests/          vitest: statics vs. analytic formula, energy conservation, closed-loop performance
+tests/          vitest: sizing, energy conservation, floor rest state, full lifts in tolerance and power
 docs/           physics derivation, sizing math, controller design, assumptions
 ```
 

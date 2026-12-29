@@ -1,7 +1,7 @@
-/** Real-time scrolling plot: tilt vs. tolerance band (top), carriage position vs. ideal (bottom). */
+/** Real-time scrolling plot: bundle tilt vs. tolerance band, carriage position vs. ideal, drive power. */
 const DEG = 180 / Math.PI;
 
-interface Sample { t: number; th: number; u: number; ui: number; ur: number }
+export interface Sample { t: number; th: number; u: number; ui: number; P: number }
 interface Marker { t: number; label: string }
 
 export class Plot {
@@ -11,8 +11,7 @@ export class Plot {
   private W = 0;
   private H = 0;
   private dpr = 1;
-  window = 30;
-  /** 'auto' scales to the data, 'tol' zooms to ±2° around the tolerance band */
+  window = 90;
   zoom: 'auto' | 'tol' = 'auto';
 
   constructor(private canvas: HTMLCanvasElement, private tolDeg: number, private stroke: number) {
@@ -55,63 +54,68 @@ export class Plot {
     if (!this.buf.length) return;
     const tNow = this.buf[this.buf.length - 1].t;
     const t0 = tNow - this.window;
-    const padL = 52;
+    const padL = 56;
     const padR = 12;
-    const gap = 26;
-    const top = 8;
+    const gap = 18;
+    const top = 6;
     const bottom = 22;
-    const h1 = (H - top - bottom - gap) * 0.58;
-    const h2 = H - top - bottom - gap - h1;
+    const avail = H - top - bottom - 2 * gap;
+    const hs = [avail * 0.44, avail * 0.3, avail * 0.26];
+    const ys = [top, top + hs[0] + gap, top + hs[0] + hs[1] + 2 * gap];
     const pw = W - padL - padR;
     const X = (t: number) => padL + ((t - t0) / this.window) * pw;
     ctx.font = "11px ui-monospace, 'SF Mono', Menlo, monospace";
+    const vis = this.buf.filter((s) => s.t >= t0);
 
-    // ---------- tilt pane ----------
+    // tilt
     let thMax = 0;
-    for (const s of this.buf) if (s.t >= t0) thMax = Math.max(thMax, Math.abs(s.th * DEG));
+    for (const s of vis) thMax = Math.max(thMax, Math.abs(s.th * DEG));
     const yr = this.zoom === 'tol' ? 2 : niceRange(Math.max(2, thMax * 1.12));
-    const y1 = top;
-    const Y1 = (v: number) => y1 + h1 / 2 - (v / yr) * (h1 / 2);
-    this.frame(padL, y1, pw, h1);
-    // tolerance band
+    const Y1 = (v: number) => ys[0] + hs[0] / 2 - (v / yr) * (hs[0] / 2);
+    this.frame(padL, ys[0], pw, hs[0]);
     ctx.fillStyle = 'rgba(52,211,153,0.16)';
     ctx.fillRect(padL, Y1(this.tolDeg), pw, Y1(-this.tolDeg) - Y1(this.tolDeg));
     ctx.strokeStyle = 'rgba(52,211,153,0.55)';
     ctx.setLineDash([4, 3]);
     for (const v of [this.tolDeg, -this.tolDeg]) this.hline(padL, pw, Y1(v));
     ctx.setLineDash([]);
-    this.yTicks(padL, yr, Y1, '°');
-    // out-of-tolerance shading + line
+    this.yTicks(padL, [-yr, -yr / 2, 0, yr / 2, yr], Y1, '°');
     ctx.lineWidth = 2;
     ctx.lineJoin = 'round';
-    ctx.save();
-    ctx.beginPath();
-    ctx.rect(padL, y1, pw, h1);
-    ctx.clip();
-    this.series(X, Y1, (s) => s.th * DEG, t0, (v) => (Math.abs(v) <= this.tolDeg ? '#34d399' : '#f2b705'));
-    ctx.restore();
-    this.paneLabel(padL, y1, 'tilt θ [°]');
+    this.clip(padL, ys[0], pw, hs[0], () =>
+      this.series(X, Y1, (s) => s.th * DEG, t0, (v) => (Math.abs(v) <= this.tolDeg ? '#34d399' : '#f2b705')),
+    );
+    this.paneLabel(padL, ys[0], 'bundle tilt θ [°]');
 
-    // ---------- carriage pane ----------
-    const y2 = top + h1 + gap;
-    const Y2 = (v: number) => y2 + h2 / 2 - (v / 1.0) * (h2 / 2);
-    this.frame(padL, y2, pw, h2);
+    // carriage
+    const Y2 = (v: number) => ys[1] + hs[1] / 2 - v * (hs[1] / 2);
+    this.frame(padL, ys[1], pw, hs[1]);
     ctx.strokeStyle = 'rgba(248,113,113,0.5)';
     ctx.setLineDash([3, 3]);
     for (const v of [this.stroke, -this.stroke]) this.hline(padL, pw, Y2(v));
-    ctx.setLineDash([]);
-    this.yTicks(padL, 1, Y2, ' m', [-1, -0.5, 0, 0.5, 1]);
-    ctx.lineWidth = 1;
-    this.series(X, Y2, (s) => s.ur, t0, () => 'rgba(154,164,178,0.8)');
     ctx.setLineDash([5, 4]);
     ctx.lineWidth = 1.5;
     this.series(X, Y2, (s) => s.ui, t0, () => '#a78bfa');
     ctx.setLineDash([]);
     ctx.lineWidth = 2;
     this.series(X, Y2, (s) => s.u, t0, () => '#60a5fa');
-    this.paneLabel(padL, y2, 'carriage u [m]');
+    this.yTicks(padL, [-1, 0, 1], Y2, ' m');
+    this.paneLabel(padL, ys[1], 'carriage u [m]');
+
+    // power
+    let pMax = 0;
+    for (const s of vis) pMax = Math.max(pMax, Math.abs(s.P));
+    const pr = nicePower(Math.max(50, pMax * 1.15));
+    const Y3 = (v: number) => ys[2] + hs[2] - (Math.max(0, v) / pr) * hs[2];
+    this.frame(padL, ys[2], pw, hs[2]);
+    ctx.lineWidth = 1.5;
+    this.series(X, Y3, (s) => s.P, t0, () => '#fb923c');
+    this.yTicks(padL, [0, pr / 2, pr], Y3, ' W', true);
+    this.paneLabel(padL, ys[2], 'drive power (electrical) [W]');
 
     // markers
+    let lastX = -1e9;
+    let lane = 0;
     for (const m of this.markers) {
       if (m.t < t0) continue;
       const x = X(m.t);
@@ -119,23 +123,33 @@ export class Plot {
       ctx.setLineDash([2, 3]);
       ctx.beginPath();
       ctx.moveTo(x, top);
-      ctx.lineTo(x, y2 + h2);
+      ctx.lineTo(x, ys[2] + hs[2]);
       ctx.stroke();
       ctx.setLineDash([]);
-      ctx.fillStyle = 'rgba(231,234,240,0.7)';
+      ctx.fillStyle = 'rgba(231,234,240,0.75)';
       ctx.textAlign = 'left';
       ctx.textBaseline = 'top';
-      ctx.fillText(m.label, x + 4, top + 16);
+      lane = x - lastX < 90 ? (lane + 1) % 3 : 0;
+      lastX = x;
+      ctx.fillText(m.label, x + 4, top + 18 + lane * 13);
     }
-
-    // time axis
     ctx.fillStyle = '#8a94a6';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'top';
-    for (let s = 0; s <= this.window; s += 5) {
+    for (let s = 0; s <= this.window; s += 15) {
       const x = padL + (s / this.window) * pw;
-      ctx.fillText(s === this.window ? 'now' : `−${this.window - s}s`, x, y2 + h2 + 6);
+      ctx.fillText(s === this.window ? 'now' : `−${this.window - s}s`, x, ys[2] + hs[2] + 6);
     }
+  }
+
+  private clip(x: number, y: number, w: number, h: number, f: () => void) {
+    const { ctx } = this;
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(x, y, w, h);
+    ctx.clip();
+    f();
+    ctx.restore();
   }
 
   private frame(x: number, y: number, w: number, h: number) {
@@ -163,15 +177,14 @@ export class Plot {
     ctx.fillText(t, x + 6, y + 4);
   }
 
-  private yTicks(padL: number, range: number, Y: (v: number) => number, unit: string, fixed?: number[]) {
+  private yTicks(padL: number, ticks: number[], Y: (v: number) => number, unit: string, plain = false) {
     const { ctx } = this;
-    const ticks = fixed ?? [-range, -range / 2, 0, range / 2, range];
     ctx.fillStyle = '#8a94a6';
     ctx.textAlign = 'right';
     ctx.textBaseline = 'middle';
     for (const v of ticks) {
       const y = Y(v);
-      ctx.fillText(`${fmt(v)}${unit}`, padL - 6, y);
+      ctx.fillText(`${plain ? v.toFixed(0) : fmt(v)}${unit}`, padL - 6, y);
       ctx.strokeStyle = 'rgba(255,255,255,0.05)';
       this.hline(padL, this.W - padL - 12, y);
     }
@@ -182,16 +195,12 @@ export class Plot {
     let prev: Sample | null = null;
     let col = '';
     for (const s of this.buf) {
-      if (s.t < t0) {
+      if (s.t < t0 || !prev) {
         prev = s;
         continue;
       }
       const v = f(s);
       const c = color(v);
-      if (!prev) {
-        prev = s;
-        continue;
-      }
       if (c !== col) {
         if (col) ctx.stroke();
         ctx.strokeStyle = c;
@@ -207,9 +216,13 @@ export class Plot {
 }
 
 function niceRange(v: number): number {
-  const steps = [2, 3, 5, 8, 10, 15, 20, 25, 30];
-  for (const s of steps) if (v <= s) return s;
+  for (const s of [2, 3, 5, 8, 10, 15, 20, 25, 30]) if (v <= s) return s;
   return Math.ceil(v / 10) * 10;
+}
+
+function nicePower(v: number): number {
+  for (const s of [50, 100, 200, 300, 500, 800, 1000, 1500, 2000]) if (v <= s) return s;
+  return Math.ceil(v / 1000) * 1000;
 }
 
 function fmt(v: number): string {

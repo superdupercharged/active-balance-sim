@@ -1,62 +1,61 @@
 /**
- * Servo drive of the counterweight carriage (rack and pinion).
- * Cascade inside the drive: position loop → speed (with accel limit) → force, with gravity
- * feed-forward, a first-order force lag and force saturation. Rail friction and end buffers
- * act on the carriage as external forces.
+ * Slow servo drive of the counterweight carriage (gear motor + rack and pinion).
+ * Speed command → acceleration-limited speed reference → speed loop with acceleration and
+ * gravity feed-forward → first-order force lag → force limit. Rail friction and end buffers act as
+ * external forces on the carriage.
  */
 import type { DriveParams, PlantParams } from './params';
 import { usableStroke } from './params';
 
 export interface DriveState {
-  /** actual motor force (lagged) */
+  /** actual force at the rack (lagged) */
   F: number;
-  /** current speed reference (accel-limited) */
+  /** acceleration-limited speed reference */
   vRef: number;
+  /** speed-loop integrator */
+  integ: number;
   forceSat: boolean;
-  speedSat: boolean;
 }
 
-export const initDrive = (): DriveState => ({ F: 0, vRef: 0, forceSat: false, speedSat: false });
+export const initDrive = (): DriveState => ({ F: 0, vRef: 0, integ: 0, forceSat: false });
 
-/**
- * Compute the motor force command for one physics step.
- * uRef: position setpoint, u/du: encoder, thMeas: tilt (for gravity feed-forward).
- */
 export function driveCommand(
   dp: DriveParams,
   pp: PlantParams,
   st: DriveState,
-  uRef: number,
-  u: number,
+  vCmd: number,
   du: number,
   thMeas: number,
+  gEff: number,
   dt: number,
 ): number {
-  let v = dp.kPos * (uRef - u);
-  st.speedSat = Math.abs(v) > dp.speedMax;
-  v = Math.max(-dp.speedMax, Math.min(dp.speedMax, v));
+  const v = Math.max(-dp.speedMax, Math.min(dp.speedMax, vCmd));
   const dvMax = dp.accelMax * dt;
   const vNew = st.vRef + Math.max(-dvMax, Math.min(dvMax, v - st.vRef));
   const aFF = (vNew - st.vRef) / dt;
   st.vRef = vNew;
-  let F = pp.mc * (dp.kVel * (st.vRef - du) + aFF) + pp.mc * pp.g * Math.sin(thMeas);
+  const ev = st.vRef - du;
+  // PI speed loop + acceleration, gravity and friction feed-forward
+  const Ffric = dp.muCoulomb * pp.mc * pp.g * Math.cos(thMeas) * Math.tanh(st.vRef / 0.002) + dp.viscous * st.vRef;
+  let F = pp.mc * (dp.kVel * ev + dp.kVelI * st.integ + aFF) + pp.mc * gEff * Math.sin(thMeas) + Ffric;
   st.forceSat = Math.abs(F) > dp.forceMax;
+  if (!st.forceSat) st.integ += ev * dt; // conditional integration (anti-windup)
   F = Math.max(-dp.forceMax, Math.min(dp.forceMax, F));
   return F;
 }
 
-/** Passive forces on the carriage: friction and end-stop buffers. */
-export function railForces(dp: DriveParams, pp: PlantParams, u: number, du: number, th: number): number {
+/** Rail friction (rolling resistance + viscous). */
+export function railFriction(dp: DriveParams, pp: PlantParams, du: number, th: number): number {
   const N = pp.mc * pp.g * Math.cos(th);
-  let f = -dp.muCoulomb * N * Math.tanh(du / 0.003) - dp.viscous * du;
-  const lim = usableStroke(pp);
-  const over = Math.abs(u) - lim;
-  if (over > 0) {
-    const sgn = Math.sign(u);
-    const vin = du * sgn; // speed into the buffer
-    // compression-only buffer: never pulls the carriage back in
-    const push = Math.max(0, dp.bufferStiffness * over + (vin > 0 ? dp.bufferDamping : 0.2 * dp.bufferDamping) * vin);
-    f += -sgn * push;
-  }
-  return f;
+  return -dp.muCoulomb * N * Math.tanh(du / 0.002) - dp.viscous * du;
+}
+
+/** Compression-only end-stop buffers. */
+export function bufferForce(dp: DriveParams, pp: PlantParams, u: number, du: number): number {
+  const over = Math.abs(u) - usableStroke(pp);
+  if (over <= 0) return 0;
+  const sgn = Math.sign(u);
+  const vin = du * sgn;
+  const push = Math.max(0, dp.bufferStiffness * over + (vin > 0 ? dp.bufferDamping : 0.2 * dp.bufferDamping) * vin);
+  return -sgn * push;
 }
