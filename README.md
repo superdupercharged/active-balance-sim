@@ -48,6 +48,7 @@ under the hook. The bundle then hangs level even when the belts are off by up to
 | Pendulum periods (pitch / sway) | ≈ 2.7 s / 2.8 s (coupled) |
 | Level tolerance | ±0.5° |
 | Total hook load | 6.95 t (bundle + beam + counterweight) |
+| Levelling time | 6.9 s from the 20.8° worst case, 2.8 s from 10.7° (to stay within ±0.5°) |
 
 ## Run locally
 

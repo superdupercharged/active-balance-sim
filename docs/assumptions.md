@@ -24,10 +24,11 @@ These are the choices made where the brief was silent. Each is a parameter in `s
 |---|---|---|
 | Spreader beam mass | 450 kg (incl. rail, drive, electronics) | HEB-200-class beam, 2 m |
 | Rail length / carriage length / buffers | ±1.0 m / 0.20 m / 0.05 m | Usable CG stroke ±0.85 m |
-| Counterweight | 2500 kg saddle-type, CG on beam axis | Sizing in physics.md §6 |
+| Counterweight | 2500 kg, U-shaped lead-filled saddle (0.2 × 1.6 × 0.7 m), CG on the beam axis | Sizing in physics.md §6. The U-shape lets the centre hook lug pass between the cheeks. |
 | Drive | rack and pinion, 12 kN peak, 0.3 m/s, 1.0 m/s², 20 ms torque lag | ≈4 kW gear motor class |
 | Rail friction | Coulomb μ = 0.01 plus viscous 400 N·s/m | Hardened wheels on a steel rail |
 | End stops | elastomer buffers, 2 MN/m, damped | Hit only in fault cases |
+| Sling rating | 3 t WLL each (worst-case share is 75 % of 4 t) | The UI colours the slings by utilisation |
 | Tilt sensor | IMU (gyro + accelerometer fusion) at 100 Hz, noise σ = 0.01°, 20 ms filter | A bare accelerometer would read swing accelerations as tilt |
 | Controller rate | 100 Hz; servo inner loops at the physics rate | Typical PLC / drive split |
 | Level tolerance | ±0.5° | Handling tolerance for bundles going into racks |

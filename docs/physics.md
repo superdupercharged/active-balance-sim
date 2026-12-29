@@ -132,7 +132,7 @@ and buffers take 0.05 m, so the carriage CG can travel **u_max = ±0.85 m**:
 
 * worst-case steady position u* = 0.80 m, leaving 5 cm of dynamic headroom for overshoot,
 * maximum correctable misalignment is u_max·m_c/M = **±0.53 m**,
-* realised as a steel saddle box filled with lead (≈0.23 m³, e.g. 0.2 m along the beam × 1.1 m wide × 1.05 m high, straddling the beam), its CG on the beam axis.
+* realised as a steel saddle box filled with lead (≈0.23 m³, e.g. 0.2 m along the beam × 1.6 m across × 0.7 m high). It is a **U-shaped saddle**: the cheeks run on either side of the beam and join underneath, so the hook lug at the beam centre passes between them, and the CG stays on the beam axis.
 
 Consequences worth knowing:
 

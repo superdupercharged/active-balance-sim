@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="description" content="Physics simulation of an active counterweight balancer for a crane spreader beam lifting 4 t copper tube bundles." />
+  <meta name="theme-color" content="#0e1116" />
+  <title>Active Balance Sim · crane spreader beam balancer</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%230e1116'/%3E%3Cpath d='M16 4v8M6 13h20' stroke='%23f2b705' stroke-width='3'/%3E%3Crect x='4' y='20' width='24' height='7' rx='2' fill='%23c77a45'/%3E%3C/svg%3E" />
+</head>
+<body>
+  <header class="top">
+    <div class="brand">
+      <span class="logo" aria-hidden="true"></span>
+      <div>
+        <h1>Active Balance Sim</h1>
+        <p>Crane spreader beam with an active counterweight · 4 m / 4 t copper tube bundle</p>
+      </div>
+    </div>
+    <div class="top-right">
+      <div id="status" class="status" role="status" aria-live="polite">–</div>
+      <a class="gh" href="https://github.com/superdupercharged/active-balance-sim" target="_blank" rel="noopener">GitHub ↗</a>
+    </div>
+  </header>
+
+  <main class="layout">
+    <section class="card scene-card">
+      <canvas id="scene" aria-label="Side view of crane, spreader beam, counterweight and bundle"></canvas>
+      <div class="scene-hud">
+        <div class="tilt-readout"><span class="lbl">Bundle tilt</span><span id="hudTilt" class="big">0.00°</span></div>
+        <div class="legend">
+          <span><i class="sw sw-cg"></i>bundle CG</span>
+          <span><i class="sw sw-sys"></i>system CG</span>
+          <span><i class="sw sw-ghost"></i>without balancer</span>
+        </div>
+      </div>
+    </section>
+
+    <aside class="side">
+      <section class="card controls">
+        <h2>Controls</h2>
+        <label class="field" for="delta">
+          <span>Sling misalignment δ</span>
+          <output id="deltaOut">+0.0 cm</output>
+        </label>
+        <input id="delta" type="range" min="-50" max="50" step="0.5" value="25" />
+        <div class="belts-ruler" aria-hidden="true">
+          <div class="ruler-bar"><i id="beltL" class="belt"></i><i id="beltR" class="belt"></i><i class="cg"></i></div>
+          <div class="ruler-labels"><span>0 m</span><span id="beltLtxt">1.00</span><span>2 m</span><span id="beltRtxt">3.00</span><span>4 m</span></div>
+        </div>
+        <div class="presets">
+          <button data-delta="-50">−50</button><button data-delta="-10">−10</button><button data-delta="0">ideal</button><button data-delta="10">+10</button><button data-delta="50">+50 cm</button>
+        </div>
+
+        <div class="toggle-row">
+          <label class="switch">
+            <input id="balancer" type="checkbox" />
+            <span class="track"><span class="knob"></span></span>
+            <span class="switch-lbl">Active balancer <b id="balState">OFF</b></span>
+          </label>
+        </div>
+
+        <div class="btn-row">
+          <button id="push" class="btn">Push bundle end ↓</button>
+          <button id="pause" class="btn">Pause</button>
+          <select id="speed" class="btn" aria-label="Simulation speed">
+            <option value="0.25">0.25×</option><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option>
+          </select>
+          <button id="reset" class="btn">Reset</button>
+        </div>
+      </section>
+
+      <section class="card bal">
+        <h2>Balancer</h2>
+        <dl class="kv" id="kvBalancer"></dl>
+        <div class="stroke" aria-hidden="true"><div class="stroke-track"><i class="lim l"></i><i class="lim r"></i><i id="strokeIdeal" class="ideal"></i><i id="strokePos" class="pos"></i></div><div class="stroke-lbl"><span>−1 m</span><span>rail</span><span>+1 m</span></div></div>
+      </section>
+
+      <section class="card loads">
+        <h2>Loads &amp; motion</h2>
+        <dl class="kv" id="kvLoads"></dl>
+      </section>
+    </aside>
+
+    <section class="card plot-card">
+      <div class="plot-head">
+        <h2>Real-time response</h2>
+        <div class="seg" role="group" aria-label="Tilt axis zoom">
+          <button id="zoomAuto" class="on">auto</button><button id="zoomTol">±2°</button>
+        </div>
+        <div class="plot-legend">
+          <span><i class="ln ln-tilt"></i>tilt θ</span>
+          <span><i class="ln ln-tol"></i>±0.5° tolerance</span>
+          <span><i class="ln ln-u"></i>carriage u</span>
+          <span><i class="ln ln-ideal"></i>ideal u*</span>
+          <span><i class="ln ln-ref"></i>setpoint</span>
+        </div>
+      </div>
+      <canvas id="plot" aria-label="Plot of tilt and carriage position over time"></canvas>
+    </section>
+
+    <section class="card specs">
+      <h2>Design &amp; sizing</h2>
+      <div class="spec-grid" id="specs"></div>
+      <p class="note">Model: 3-DOF nonlinear rigid-body dynamics (beam pitch about the hook, bundle sway in the slings, counterweight carriage),
+        a servo drive with force, speed and acceleration limits and motor lag, rail friction, end buffers, a noisy IMU and a 100 Hz PID.
+        Derivation and assumptions: <a href="https://github.com/superdupercharged/active-balance-sim/blob/main/docs/physics.md" target="_blank" rel="noopener">physics.md</a> ·
+        <a href="https://github.com/superdupercharged/active-balance-sim/blob/main/docs/controller.md" target="_blank" rel="noopener">controller.md</a> ·
+        <a href="https://github.com/superdupercharged/active-balance-sim/blob/main/docs/assumptions.md" target="_blank" rel="noopener">assumptions.md</a></p>
+    </section>
+  </main>
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>
